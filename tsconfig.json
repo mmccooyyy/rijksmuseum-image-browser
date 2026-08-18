@@ -17,6 +17,11 @@
     // The unit tests run under `node --test` with native type stripping, which
     // requires explicit .ts import specifiers.
     "allowImportingTsExtensions": true,
+    // The shared Rijksmuseum client is plain .mjs so that Node and the browser
+    // can both import it without a build step; checkJs stays off so its exports
+    // are consumed through the explicit types in api.ts.
+    "allowJs": true,
+    "checkJs": false,
     "types": ["vite/client", "node"]
   },
   "include": ["src", "scripts"]

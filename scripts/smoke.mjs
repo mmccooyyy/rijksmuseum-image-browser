@@ -25,13 +25,27 @@ page.on('console', (m) => {
 })
 page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
 const upstream = []
+
+/** Requests where a 4xx is the documented, intended answer. */
+const EXPECTED_4XX = [
+  // Capability discovery: the resolver replies 406 and lists what it can serve.
+  /_profile=__unsupported__/,
+  // The resilience step deliberately asks for an identifier that does not exist.
+  /id\.rijksmuseum\.nl\/99999999999/,
+]
+
+/** A 406 from the resolver means "no such profile for this resource" — data, not a fault. */
+const isProfileMiss = (r) => r.status() === 406 && /id\.rijksmuseum\.nl\/.*_profile=/.test(r.url())
+
 page.on('response', (r) => {
   if (r.status() < 400) return
-  // iiif.micr.io has genuine size-dependent faults (greyscale WebP at some
-  // widths returns "memory access out of bounds"). Those are the service's, so
-  // they are reported but do not fail a step; anything from /api is ours.
-  if (r.url().includes('iiif.micr.io')) upstream.push(`http ${r.status()}: ${r.url()}`)
-  else problems.push(`http ${r.status()}: ${r.url()}`)
+  const url = r.url()
+  if (EXPECTED_4XX.some((re) => re.test(url)) || isProfileMiss(r)) return
+  // In the static build every Rijksmuseum request comes from the page itself, so
+  // third-party failures are the service's rather than the app's — iiif.micr.io
+  // for instance has genuine size-dependent faults. Only our own origin is ours.
+  const ours = new URL(url).origin === new URL(base).origin
+  ;(ours ? problems : upstream).push(`http ${r.status()}: ${url}`)
 })
 
 const steps = []
@@ -69,7 +83,9 @@ async function waitUntil(predicate, timeout, describe, refresh) {
 }
 // Every view lives at the same path, so `goto` to a new hash is a same-document
 // navigation that leaves React state (studio transform, chosen tab) in place.
-// Reloading guarantees each step starts from a clean mount.
+// Reloading guarantees each step starts from a clean mount. Note this also
+// discards the in-page cache, so a static-mode run does considerably more network
+// work than a real session would — hence the generous per-step timeouts.
 const go = async (hash) => {
   await page.goto(`${base}/${hash}`, { waitUntil: 'domcontentloaded' })
   await page.reload({ waitUntil: 'domcontentloaded' })
@@ -237,6 +253,13 @@ await step('object: every tab renders its content', async () => {
 await step('object: raw data inspector loads several profiles', async () => {
   await page.locator('.tabs button', { hasText: 'Raw data' }).click()
   await page.waitForSelector('pre.code', { timeout: 30000 })
+  // These chips must come from asking the resolver what it supports (which it
+  // answers with a 406 carrying the list), not from a hard-coded fallback.
+  const chips = (await page.locator('.chips .chip.tag').allInnerTexts()).map((t) => t.trim()).sort()
+  const expected = ['dc', 'edm', 'edm-framed', 'la', 'la-framed', 'oai_dc']
+  if (JSON.stringify(chips) !== JSON.stringify(expected)) {
+    throw new Error(`discovered profiles were ${JSON.stringify(chips)}, expected ${JSON.stringify(expected)}`)
+  }
   const dc = await page.locator('pre.code').innerText()
   if (!dc.includes('purl.org/dc/terms')) throw new Error('dc profile body looks wrong')
   for (const profile of ['edm-framed', 'la-framed', 'oai_dc']) {
@@ -457,7 +480,7 @@ await step('studio: batch apply reuses one crop across the lightbox', async () =
 // --------------------------------------------------------------- data views
 await step('harvest: OAI-PMH Identify and ListSets return parsed data', async () => {
   await go('#/oai')
-  await page.waitForSelector('.dl dd', { timeout: 30000 })
+  await page.waitForSelector('.dl dd', { timeout: 60000 })
   const identify = await page.locator('.content').innerText()
   if (!identify.includes('Rijksmuseum OAI-PMH API')) throw new Error('Identify did not render')
   await page.locator('.sidebar button', { hasText: 'ListSets' }).click()
@@ -522,7 +545,7 @@ await step('activity: change discovery feed renders and pages', async () => {
 
 await step('vocabulary: concept navigation and search hand-off', async () => {
   await go('#/vocab/2208')
-  await page.waitForSelector('h1', { timeout: 30000 })
+  await page.waitForSelector('h1', { timeout: 60000 })
   const text = await page.locator('.scroll').innerText()
   if (!/painting/i.test(text)) throw new Error('concept label missing')
   if (!/narrower/i.test(text)) throw new Error('narrower relations missing')
@@ -534,7 +557,7 @@ await step('vocabulary: concept navigation and search hand-off', async () => {
 
 await step('vocabulary: actor profile resolves with authority links', async () => {
   await go('#/actor/2103429')
-  await page.waitForSelector('h1', { timeout: 30000 })
+  await page.waitForSelector('h1', { timeout: 60000 })
   const text = await page.locator('.scroll').innerText()
   for (const needle of ['Rembrandt', '1606', '1669', 'Wikidata']) {
     if (!text.includes(needle)) throw new Error(`actor page missing "${needle}"`)
@@ -568,6 +591,18 @@ await step('resilience: a bad object id fails gracefully', async () => {
   if (!/No record for/i.test(text)) throw new Error(`unexpected error view: ${text}`)
 })
 
+await step('resilience: a non-object identifier is classified, not shown as an error', async () => {
+  // 2103429 is Rembrandt the actor: it resolves, but has no dc profile.
+  await go('#/object/2103429')
+  await page.waitForSelector('.empty h2', { timeout: 40000 })
+  const text = await page.locator('.empty').innerText()
+  if (!/Not a collection object/i.test(text)) throw new Error(`expected the not-an-object state, got: ${text}`)
+  if (!/la-framed/.test(text)) throw new Error('the state should name the profiles that are available')
+  await page.locator('button', { hasText: 'actor explorer' }).click()
+  await page.waitForSelector('h1', { timeout: 30000 })
+  if (!/Rembrandt/i.test(await page.locator('h1').innerText())) throw new Error('hand-off to the actor explorer failed')
+})
+
 await browser.close()
 
 console.log(`\n${steps.filter((s) => s.ok).length}/${steps.length} steps passed`)
@@ -576,7 +611,7 @@ if (problems.length) {
   for (const p of [...new Set(problems)].slice(0, 20)) console.log(`  - ${p}`)
 }
 if (upstream.length) {
-  console.log(`\n${upstream.length} upstream image-service failure(s) (not app faults):`)
+  console.log(`\n${upstream.length} upstream service failure(s) (not app faults):`)
   for (const u of [...new Set(upstream)].slice(0, 10)) console.log(`  - ${u}`)
 }
 console.log(`Screenshots in ./${shots}/`)

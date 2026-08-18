@@ -11,7 +11,9 @@
     "preview": "npm run build && npm run start",
     "typecheck": "tsc --noEmit",
     "test": "node --test src/lib/*.test.ts",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "build:static": "vite build --mode static",
+    "preview:static": "npm run build:static && vite preview --mode static"
   },
   "dependencies": {
     "express": "^4.19.2",

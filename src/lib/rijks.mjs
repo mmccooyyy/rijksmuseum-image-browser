@@ -1,5 +1,10 @@
 /**
- * Rijksmuseum data services client.
+ * Rijksmuseum data services client — shared by the Node proxy and the browser.
+ *
+ * This module is deliberately isomorphic: it uses only fetch, AbortController,
+ * Map and timers, so the exact same caching, request-coalescing, retry and
+ * JSON-LD-flattening logic runs server-side behind /api during local
+ * development and directly in the page for the static GitHub Pages build.
  *
  * Endpoints used (all public, no API key — see https://data.rijksmuseum.nl/docs/):
  *   Search API        GET https://data.rijksmuseum.nl/search/collection
@@ -15,6 +20,9 @@ export const ID_BASE = 'https://id.rijksmuseum.nl'
 export const IIIF_BASE = 'https://iiif.micr.io'
 export const OAI_URL = 'https://data.rijksmuseum.nl/oai'
 export const CD_ROOT = 'https://data.rijksmuseum.nl/cd/collection.json'
+
+const UA = 'rijksmuseum-image-browser/1.0'
+const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node)
 
 /** Parameters the Search API accepts. Ones marked repeatable may appear many times. */
 export const SEARCH_PARAMS = [
@@ -88,9 +96,15 @@ export function clearCache() {
 
 const inflight = new Map()
 
-/** Fetch with caching, request coalescing, retry-on-429/5xx and a timeout. */
-async function get(url, { ttl = TTL.object, accept = 'application/json', parse = 'json' } = {}) {
-  const key = `${parse}:${accept}:${url}`
+/**
+ * Fetch with caching, request coalescing, retry-on-429/5xx and a timeout.
+ *
+ * `allow` lists statuses whose body should be returned rather than thrown. The
+ * resolver answers 406 for an unsupported profile but puts its capability list
+ * in the body, so that response is data, not an error.
+ */
+async function get(url, { ttl = TTL.object, accept = 'application/json', parse = 'json', allow = [] } = {}) {
+  const key = `${parse}:${accept}:${allow.join('|')}:${url}`
   const cached = cacheGet(key)
   if (cached !== undefined) return cached
   if (inflight.has(key)) return inflight.get(key)
@@ -103,12 +117,14 @@ async function get(url, { ttl = TTL.object, accept = 'application/json', parse =
       try {
         upstreamCalls++
         const res = await fetch(url, {
-          headers: { Accept: accept, 'User-Agent': 'rijksmuseum-image-browser/1.0' },
+          // User-Agent is a forbidden header in browsers, so it is only sent
+          // when this module runs under Node.
+          headers: IS_NODE ? { Accept: accept, 'User-Agent': UA } : { Accept: accept },
           signal: ctrl.signal,
           redirect: 'follow',
         })
         if (res.status === 429 || res.status >= 500) throw new HttpError(res.status, `upstream ${res.status}`, url)
-        if (!res.ok) throw new HttpError(res.status, `upstream ${res.status} for ${url}`, url)
+        if (!res.ok && !allow.includes(res.status)) throw new HttpError(res.status, `upstream ${res.status} for ${url}`, url)
         const value = parse === 'json' ? await res.json() : await res.text()
         cacheMisses++
         cacheSet(key, value, ttl)
@@ -216,7 +232,16 @@ export function iiifIdFromUrl(url) {
 
 /**
  * @param {URLSearchParams} params caller-supplied search params (already validated)
- * @returns {{total:number, ids:string[], next:string|null, prev:string|null, requestUrl:string}}
+ * @returns {{
+ *   requestUrl: string,
+ *   total: number,
+ *   ids: string[],
+ *   uris: string[],
+ *   nextToken: string|null,
+ *   prevToken: string|null,
+ *   nextUrl: string|null,
+ *   raw: unknown,
+ * }}
  */
 export async function search(params) {
   const url = `${SEARCH_URL}?${params.toString()}`
@@ -253,6 +278,7 @@ export async function resolveProfile(id, profile) {
     ttl: TTL.object,
     accept: isJson ? 'application/ld+json' : '*/*',
     parse: 'text',
+    allow: [406],
   })
   return { body, url, contentType: isJson ? 'application/ld+json' : profile === 'oai_dc' || profile === 'edm' ? 'application/xml' : 'application/n-triples' }
 }
@@ -263,9 +289,10 @@ export async function resolveProfile(id, profile) {
  * to tell an object from an actor from a concept without guessing.
  */
 export async function availableProfiles(id) {
-  const url = `${ID_BASE}/${encodeURIComponent(id)}?_profile=__probe__`
+  const url = `${ID_BASE}/${encodeURIComponent(id)}?_profile=__unsupported__`
   try {
-    const body = await get(url, { ttl: TTL.object })
+    // The resolver replies 406 and describes what it *can* serve.
+    const body = await get(url, { ttl: TTL.object, allow: [406] })
     if (Array.isArray(body?.profiles)) return body.profiles.map((p) => ({ token: p.token, uri: p.uri, mediaTypes: p.media_types }))
   } catch {
     /* fall through */
@@ -278,7 +305,7 @@ export async function objectRecord(id) {
   const url = `${ID_BASE}/${encodeURIComponent(id)}?_profile=dc`
   let d
   try {
-    d = await get(url, { ttl: TTL.object, accept: 'application/ld+json' })
+    d = await get(url, { ttl: TTL.object, accept: 'application/ld+json', allow: [406] })
   } catch (err) {
     return { id, error: err instanceof HttpError ? `HTTP ${err.status}` : 'fetch failed' }
   }
@@ -615,6 +642,9 @@ export async function changes(pageUrl) {
  * Only the former have a `dc` profile — asking the resolver for `dc` on a
  * BIBFRAME record answers 406 — so events are classified from the serialisation
  * profile they advertise, which costs nothing and avoids pointless requests.
+ *
+ * @param {string|undefined} profile
+ * @returns {'collection'|'library'|'other'}
  */
 function classifyProfile(profile) {
   const p = String(profile ?? '')

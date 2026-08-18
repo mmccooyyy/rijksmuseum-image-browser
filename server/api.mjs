@@ -8,7 +8,7 @@
  * reloads, bounded fan-out when resolving 100 object ids per search page, and
  * XML→JSON conversion for OAI-PMH.
  */
-import * as rijks from './rijks.mjs'
+import * as rijks from '../src/lib/rijks.mjs'
 
 const MAX_BATCH = 120
 

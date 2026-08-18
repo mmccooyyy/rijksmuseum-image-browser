@@ -17,6 +17,48 @@ npm run build && npm start
 
 ---
 
+## Hosting it on GitHub Pages
+
+The app runs in two interchangeable modes, so it works both locally with a server
+and on a purely static host:
+
+| | `proxy` (default) | `direct` (GitHub Pages) |
+|---|---|---|
+| Reaches the APIs via | local Node middleware at `/api` | the browser, straight to `data.rijksmuseum.nl` and `iiif.micr.io` |
+| Caching | shared across reloads and visitors | per browser tab |
+| Used by | `npm run dev`, `npm start` | `npm run build:static`, CI deploy |
+
+Static hosting is possible because every Rijksmuseum endpoint answers real GETs
+with `access-control-allow-origin: *` and needs no API key, so the browser can
+call them itself. The proxy's three jobs — caching, bounded fan-out when
+resolving 100 identifiers per search page, and OAI-PMH XML→JSON — all move into
+the page, because `src/lib/rijks.mjs` is deliberately isomorphic and is the
+*same* file the server uses. Only the transport differs; no component knows which
+mode it is in.
+
+Because routing is hash-based (`#/object/200107928`), Pages needs no `404.html`
+SPA-fallback trick — deep links resolve against `index.html` for free.
+
+**To enable it:** in the repository, go to **Settings → Pages → Source: GitHub
+Actions**. The workflow in `.github/workflows/deploy.yml` then typechecks, runs
+the unit tests, builds with `VITE_API_MODE=direct` and `VITE_BASE=/<repo>/`, and
+publishes on every push to `main`. Free for public repositories.
+
+To check the static build locally before pushing:
+
+```bash
+npm run preview:static      # http://localhost:5175/rijksmuseum-image-browser/
+```
+
+The API tab shows which mode the running build is in.
+
+**Trade-off worth knowing:** without the shared server cache, each visitor's
+browser resolves records itself, so the first search page is a little slower than
+it is locally. The concurrency cap and in-tab caching still apply, so it remains
+a well-behaved client of a free public API.
+
+---
+
 ## What it does
 
 ### Browse — the Search API, fully exposed
@@ -140,9 +182,10 @@ Several of these are not in the documentation and shaped the implementation:
   `400 "RuntimeError: memory access out of bounds"`, while 800, 1000 and 1100 px all succeed. No
   amount of `info.json` inspection predicts this, so a failed preview is explained with a retry
   rather than left as a broken image.
-- **Unknown `_profile` values are a feature.** Requesting a profile that does not exist makes the
-  resolver return its own capability list, which is the cleanest way to tell an object from an actor
-  from a concept.
+- **Unknown `_profile` values are a feature, but the status code hides it.** Requesting a profile that
+  does not exist makes the resolver return its own capability list — with HTTP **406**, not 200. Treat
+  406 as an error and you throw away the only clean way to tell an object from an actor from a concept.
+  This app allows 406 explicitly for those requests.
 - **Unknown identifiers do not 404 consistently.** Non-object ids resolve to a profile list, so the
   object view detects that and offers the vocabulary or actor explorer instead.
 - **`dc` is often Dutch-only.** *The Night Watch* has just `"De Nachtwacht"` in `dc`; `edm-framed`
@@ -158,38 +201,45 @@ Several of these are not in the documentation and shaped the implementation:
 ## How it is put together
 
 ```
-server/
-  rijks.mjs      Rijksmuseum client: search, resolver, IIIF, OAI-PMH, change discovery,
-                 response caching, request coalescing, retries, bounded fan-out,
-                 and the JSON-LD flattening that the `dc`/`edm-framed` shapes need
-  api.mjs        the /api surface, as plain connect middleware
-  index.mjs      production server (serves dist/ + the same middleware)
 src/lib/
+  rijks.mjs      Rijksmuseum client, shared by the Node proxy and the browser: search,
+                 resolver, IIIF, OAI-PMH, change discovery, response caching, request
+                 coalescing, retries, bounded fan-out, and the JSON-LD flattening the
+                 `dc`/`edm-framed` shapes need. Plain .mjs with JSDoc so both runtimes
+                 import it with no build step.
+  api.ts         the proxy and direct backends behind one `Api` interface
   iiif.ts        IIIF Image API 3.0 URL builder, parser, geometry and validator
   iiif.test.ts   unit tests, with expectations pinned to live-measured service behaviour
-  api.ts         typed frontend client
   route.ts       hash routing; every view is linkable
   store.ts       localStorage-backed stores shared via useSyncExternalStore
+server/
+  api.mjs        the /api surface, as plain connect middleware over src/lib/rijks.mjs
+  index.mjs      production server (serves dist/ + the same middleware)
 src/components/  one file per view, plus Cropper, DeepZoom and shared UI primitives
 scripts/smoke.mjs  end-to-end Playwright test over all views against the real APIs
+.github/workflows/deploy.yml  builds the static variant and publishes to Pages
 ```
 
-**Why there is a local proxy at all.** CORS is open on every Rijksmuseum endpoint, so the browser
-could call them directly. The proxy exists for three concrete reasons: response caching that survives
-reloads, bounded concurrency when resolving 100 identifiers per search page, and XML→JSON conversion
-for OAI-PMH. Images are still loaded straight from the CDN.
+**Why there is a local proxy at all,** given that CORS is open everywhere: response caching that
+survives reloads and is shared between visitors, bounded concurrency when resolving 100 identifiers
+per search page, and XML→JSON conversion for OAI-PMH. Images always load straight from the CDN.
 
-The `/api` middleware is written as a plain connect handler so the *same* function is mounted into the
-Vite dev server (via a small plugin in `vite.config.ts`) and into Express in production — there is
-only ever one copy of the client code.
+The `/api` middleware is a plain connect handler, so the *same* function is mounted into the Vite dev
+server (via a small plugin in `vite.config.ts`) and into Express for `npm start`. In the static build
+the ternary selecting the backend folds at compile time, so the proxy code is tree-shaken out of the
+bundle entirely.
 
 ## Tests
 
 ```bash
 npm test             # IIIF builder/validator unit tests (node --test)
 npm run typecheck
-npm run smoke        # end-to-end, against a server you already have running
+npm run smoke                                              # against `npm run dev` on :5173
+npm run smoke -- http://localhost:5175/rijksmuseum-image-browser   # against the static build
 ```
+
+The suite is transport-agnostic, so it is run against both modes — the static build has to pass the
+same 29 scenarios as the proxied one.
 
 `npm run smoke` drives 29 scenarios through a real browser against the live APIs: search, facet
 refinement, layouts, paging both directions, deep zoom (asserted on **painted canvas pixels**, since

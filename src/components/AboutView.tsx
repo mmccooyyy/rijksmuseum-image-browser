@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '../lib/api'
+import { api, apiMode } from '../lib/api'
 import { CopyButton } from './ui'
 
 interface Capability {
@@ -90,13 +90,29 @@ export function AboutView({ navigate }: { navigate: (hash: string) => void }) {
       <div style={{ maxWidth: 940 }}>
         <h1 style={{ fontFamily: 'var(--serif)', fontWeight: 500, margin: '0 0 6px' }}>What this app talks to</h1>
         <p className="dim" style={{ maxWidth: 720 }}>
-          Everything here comes from the Rijksmuseum's open data services. No API key is needed for any of it. Requests pass through a small
-          local proxy that caches responses, bounds fan-out when resolving 100 identifiers per search page, and converts OAI-PMH XML to
-          JSON.
+          Everything here comes from the Rijksmuseum's open data services. No API key is needed for any of it.
+          {apiMode === 'proxy' ? (
+            <>
+              {' '}
+              Requests pass through a small local proxy that caches responses, bounds fan-out when resolving 100 identifiers per search
+              page, and converts OAI-PMH XML to JSON.
+            </>
+          ) : (
+            <>
+              {' '}
+              This is the static build, so there is no server: the page calls <code className="mono">data.rijksmuseum.nl</code> and{' '}
+              <code className="mono">iiif.micr.io</code> directly, using the same client the proxy uses. Every endpoint sends{' '}
+              <code className="mono">access-control-allow-origin: *</code>, which is what makes that possible. Caching and the concurrency
+              cap still apply, but per tab rather than shared across visitors.
+            </>
+          )}
         </p>
 
         {meta && (
           <div className="row wrap" style={{ margin: '16px 0 26px', gap: 8 }}>
+            <span className={`pill ${apiMode === 'direct' ? 'accent' : ''}`} title="How this build reaches the APIs">
+              {apiMode === 'direct' ? 'direct from browser' : 'via local proxy'}
+            </span>
             <span className="pill">cache entries {meta.cache.entries.toLocaleString()}</span>
             <span className="pill ok">hits {meta.cache.hits.toLocaleString()}</span>
             <span className="pill">misses {meta.cache.misses.toLocaleString()}</span>
