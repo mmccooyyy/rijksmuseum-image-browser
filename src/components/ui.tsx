@@ -61,17 +61,53 @@ export function Section({
   children,
   defaultOpen = true,
   right,
+  storageKey,
 }: {
   title: string
   children: ReactNode
   defaultOpen?: boolean
   right?: ReactNode
+  /** When set, the open/closed choice is remembered across reloads. */
+  storageKey?: string
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const key = storageKey ? `rijks.section.${storageKey}` : null
+  const [open, setOpen] = useState(() => {
+    if (!key) return defaultOpen
+    try {
+      const saved = localStorage.getItem(key)
+      return saved === null ? defaultOpen : saved === '1'
+    } catch {
+      return defaultOpen
+    }
+  })
+
+  const toggle = () => {
+    const next = !open
+    setOpen(next)
+    if (!key) return
+    try {
+      localStorage.setItem(key, next ? '1' : '0')
+    } catch {
+      /* quota exceeded — the choice just will not persist */
+    }
+  }
+
   return (
     <div className="section collapsible">
       <h3>
-        <span onClick={() => setOpen(!open)} style={{ flex: 1, display: 'flex', gap: 6 }}>
+        <span
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          onClick={toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              toggle()
+            }
+          }}
+          style={{ flex: 1, display: 'flex', gap: 6 }}
+        >
           <span style={{ width: 8, display: 'inline-block' }}>{open ? '▾' : '▸'}</span>
           {title}
         </span>

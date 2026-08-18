@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo } from 'react'
 import { squareThumbUrl, thumbUrl } from '../lib/iiif'
+import { Section } from './ui'
 import type { ObjectRecord, Term } from '../lib/types'
 
 export type Layout = 'masonry' | 'grid' | 'list'
@@ -217,8 +218,11 @@ export function FacetPanel({
   const maxDecade = Math.max(1, ...decades.map((d) => d.count))
 
   return (
-    <div className="section">
-      <h3>Refine from this page</h3>
+    <Section
+      title="Refine from this page"
+      storageKey="facets"
+      right={<span className="tiny faint nowrap">{records.length} loaded</span>}
+    >
       <p className="tiny faint" style={{ marginTop: -4, marginBottom: 10 }}>
         Counted across the {records.length} resolved records on this page. The Search API returns no facet counts, so these are local —
         clicking one adds a real filter and re-queries.
@@ -272,6 +276,6 @@ export function FacetPanel({
           </div>
         )
       })}
-    </div>
+    </Section>
   )
 }

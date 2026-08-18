@@ -359,24 +359,32 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 .slider .val { font-family: var(--mono); font-size: 11px; color: var(--fg-faint); text-align: right; }
 .slider .stack { min-width: 0; }
 
-.cropper { position: relative; user-select: none; touch-action: none; line-height: 0; margin-bottom: 8px; }
-.cropper img { width: 100%; display: block; border-radius: 3px; }
-.cropper .shade { position: absolute; inset: 0; background: rgba(8,9,11,.62); border-radius: 3px; }
+.cropper {
+  position: relative; user-select: none; touch-action: none; line-height: 0; margin-bottom: 8px;
+  /* Required, not cosmetic: the selection dims its surroundings with a 9999px
+     spread shadow, and without clipping here that veil covers the whole panel. */
+  overflow: hidden; border-radius: 3px;
+}
+.cropper img { width: 100%; display: block; }
 .cropper .sel {
-  position: absolute; border: 1px solid var(--accent); box-shadow: 0 0 0 9999px rgba(8,9,11,.62);
+  position: absolute; border: 1px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(8, 9, 11, .62);
   cursor: move;
 }
 .cropper .sel .h {
   position: absolute; width: 10px; height: 10px; background: var(--accent);
   border: 1px solid #0e0f12; border-radius: 2px;
 }
-.cropper .sel .h.nw { left: -5px; top: -5px; cursor: nwse-resize; }
-.cropper .sel .h.ne { right: -5px; top: -5px; cursor: nesw-resize; }
-.cropper .sel .h.sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
-.cropper .sel .h.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+/* Handles sit just inside the corners so the clipping above never cuts them in
+   half when the selection is flush against an edge. */
+.cropper .sel .h.nw { left: 0; top: 0; cursor: nwse-resize; }
+.cropper .sel .h.ne { right: 0; top: 0; cursor: nesw-resize; }
+.cropper .sel .h.sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.cropper .sel .h.se { right: 0; bottom: 0; cursor: nwse-resize; }
 .cropper .sel .dims {
-  position: absolute; left: 0; bottom: -19px; font-size: 10px; font-family: var(--mono);
-  color: var(--accent); white-space: nowrap;
+  position: absolute; left: 3px; bottom: 3px; font-size: 10px; font-family: var(--mono);
+  color: var(--accent); white-space: nowrap; line-height: 1.5;
+  background: rgba(8, 9, 11, .72); padding: 0 5px; border-radius: 3px;
 }
 
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 11.5px; }

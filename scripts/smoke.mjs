@@ -118,6 +118,43 @@ await step('browse: facets appear and refine the query', async () => {
   if (!(await page.locator('.chip').count())) throw new Error(`refinement chip for "${label}" missing`)
 })
 
+await step('browse: the sidebar is a single scroll container', async () => {
+  // A nested `.sidebar scroll` used to squeeze the search form into its own
+  // 316px-tall scroller, which is what made the facet panel feel enormous.
+  const boxes = await page.evaluate(() =>
+    [...document.querySelectorAll('.sidebar')].map((e) => ({ h: Math.round(e.getBoundingClientRect().height), scrollH: e.scrollHeight })),
+  )
+  if (boxes.length !== 1) throw new Error(`expected one sidebar container, found ${boxes.length}`)
+  if (boxes[0].scrollH < 1000) throw new Error(`sidebar content looks clipped: ${JSON.stringify(boxes[0])}`)
+})
+
+await step('browse: the facet panel collapses and remembers the choice', async () => {
+  const section = page.locator('.section.collapsible', { hasText: 'Refine from this page' })
+  const header = section.locator('h3 span[role=button]')
+  await header.waitFor({ timeout: 30000 })
+  if (!(await page.locator('.facet').count())) throw new Error('facets should start expanded')
+  const openH = (await section.boundingBox()).height
+
+  await header.click()
+  await page.waitForTimeout(400)
+  if (await page.locator('.facet').count()) throw new Error('facets did not collapse')
+  const closedH = (await section.boundingBox()).height
+  if (closedH > 90 || closedH >= openH) throw new Error(`collapsing reclaimed nothing: ${openH} -> ${closedH}`)
+
+  // The choice is persisted, so it survives a reload rather than springing back.
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.section.collapsible h3', { timeout: 45000 })
+  await page.waitForTimeout(2000)
+  if (await page.locator('.facet').count()) throw new Error('collapse did not persist across a reload')
+
+  // And it reopens, including from the keyboard.
+  const reopened = page.locator('.section.collapsible', { hasText: 'Refine from this page' }).locator('h3 span[role=button]')
+  await reopened.focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(400)
+  if (!(await page.locator('.facet').count())) throw new Error('Enter did not reopen the facet panel')
+})
+
 await step('browse: layout, density and sort controls work', async () => {
   await go('#/search?type=print&creationDate=16%3F%3F&imageAvailable=true')
   await page.waitForSelector('.card .meta .t', { timeout: 45000 })
@@ -327,6 +364,22 @@ await step('studio: drag-crop on the preview produces a pixel region', async () 
   if (Math.abs(w - 0.32 * 14645) > 800 || Math.abs(h - 0.38 * 12158) > 800) throw new Error(`crop size wrong: ${w}x${h}`)
   const dims = await page.locator('.cropper .sel .dims').innerText()
   if (!dims.includes('×')) throw new Error(`selection readout missing dimensions: "${dims}"`)
+
+  // The selection dims its surroundings with a 9999px spread shadow. Without
+  // clipping on .cropper that veil covered the whole panel and never went away,
+  // and the readout collided with the text below the preview.
+  const overlay = await page.evaluate(() => {
+    const crop = document.querySelector('.cropper')
+    const label = document.querySelector('.cropper .sel .dims')
+    const cr = crop.getBoundingClientRect()
+    const lr = label.getBoundingClientRect()
+    return {
+      overflow: getComputedStyle(crop).overflow,
+      labelContained: lr.top >= cr.top - 1 && lr.bottom <= cr.bottom + 1,
+    }
+  })
+  if (overlay.overflow !== 'hidden') throw new Error(`.cropper must clip its overlay, got overflow=${overlay.overflow}`)
+  if (!overlay.labelContained) throw new Error('the selection readout escapes the preview box')
   await page.locator('button', { hasText: 'Clear crop' }).click()
   await page.waitForTimeout(600)
   if (!(await page.locator('.urlbar .url').innerText()).includes('full')) throw new Error('Clear crop did not reset the region')

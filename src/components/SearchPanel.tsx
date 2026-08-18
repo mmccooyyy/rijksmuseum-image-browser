@@ -72,7 +72,6 @@ export function SearchPanel({
 
   return (
     <form
-      className="sidebar scroll"
       onSubmit={(e) => {
         e.preventDefault()
         submit()
